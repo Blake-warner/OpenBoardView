@@ -60,14 +60,15 @@ else()
 endif()
 
 set(SOURCES
-	annotations.cpp
 	confparse.cpp
 	vectorhulls.cpp
 	history.cpp
 	utils.cpp
+	Annotations.cpp
 	BoardView.cpp
 	Board.cpp
 	BRDBoard.cpp
+	Crypto/des.c
 	FileFormats/BRDFileBase.cpp
 	FileFormats/ADFile.cpp
 	FileFormats/ASCFile.cpp
@@ -77,9 +78,11 @@ set(SOURCES
 	FileFormats/BVRFile.cpp
 	FileFormats/BVR3File.cpp
 	FileFormats/CADFile.cpp
+	FileFormats/CAEFile.cpp
 	FileFormats/CSTFile.cpp
 	FileFormats/FZFile.cpp
 	FileFormats/GenCADFile.cpp
+	FileFormats/XZZPCBFile.cpp
 	NetList.cpp
 	PartList.cpp
 	Renderers/Renderers.cpp
@@ -90,11 +93,21 @@ set(SOURCES
 	UI/Keyboard/KeyBindings.cpp
 	UI/Keyboard/KeyModifiers.cpp
 	GUI/BackgroundImage.cpp
+	GUI/DPI.cpp
+	GUI/ColorScheme.cpp
+	GUI/Config.cpp
+	GUI/Fonts.cpp
 	GUI/Image.cpp
+	GUI/Help/About.cpp
+	GUI/Help/Controls.cpp
 	GUI/Preferences/BoardSettings/BackgroundImage.cpp
 	GUI/Preferences/BoardSettings/BoardSettings.cpp
 	GUI/Preferences/BoardSettings/PDFFile.cpp
+	GUI/Preferences/Color.cpp
 	GUI/Preferences/Keyboard.cpp
+	GUI/Preferences/Program.cpp
+	GUI/Preferences/BoardAppearance.cpp
+	GUI/widgets.cpp
 	PDFBridge/PDFBridge.cpp
 	PDFBridge/PDFFile.cpp
 	main_opengl.cpp
@@ -165,7 +178,11 @@ if(MINGW) # Dirty fix to force linking all libs (esp. libstdc++) statically for 
 	set(CMAKE_EXE_LINKER_FLAGS "-static -static-libgcc -static-libstdc++")
 	set_target_properties(${PROJECT_NAME_LOWER} PROPERTIES LINK_SEARCH_END_STATIC 1)
 elseif(APPLE)
+	set_target_properties(${PROJECT_NAME_LOWER} PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/asset/MacOSXBundleInfo.plist.in")
 	set_target_properties(${PROJECT_NAME_LOWER} PROPERTIES MACOSX_BUNDLE_ICON_FILE ${PROJECT_NAME_LOWER})
+	set_target_properties(${PROJECT_NAME_LOWER} PROPERTIES MACOSX_BUNDLE_NAME ${PROJECT_NAME_LOWER})
+	set_target_properties(${PROJECT_NAME_LOWER} PROPERTIES MACOSX_BUNDLE_INFO_STRING "Boardview viewing")
+	set_target_properties(${PROJECT_NAME_LOWER} PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER "org.openboardview.openboardview")
 endif()
 
 target_include_directories(${PROJECT_NAME_LOWER} PRIVATE

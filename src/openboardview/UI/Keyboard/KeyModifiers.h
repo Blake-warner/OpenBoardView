@@ -10,11 +10,11 @@
 class KeyModifiers {
 private:
 	// All modifiers key that should not be treated as regular keys
-	constexpr static const std::array<ImGuiKey, 12> modifiers{{
-		ImGuiKey_ModCtrl,
-		ImGuiKey_ModShift,
-		ImGuiKey_ModAlt,
-		ImGuiKey_ModSuper,
+	constexpr static const std::array<ImGuiKey, 16> modifiers{{
+		ImGuiMod_Ctrl,
+		ImGuiMod_Shift,
+		ImGuiMod_Alt,
+		ImGuiMod_Super,
 		ImGuiKey_LeftCtrl,
 		ImGuiKey_LeftShift,
 		ImGuiKey_LeftAlt,
@@ -23,16 +23,20 @@ private:
 		ImGuiKey_RightShift,
 		ImGuiKey_RightAlt,
 		ImGuiKey_RightSuper,
+		ImGuiKey_ReservedForModCtrl,
+		ImGuiKey_ReservedForModShift,
+		ImGuiKey_ReservedForModAlt,
+		ImGuiKey_ReservedForModSuper,
 	}};
 
 	// Modifier keys to handle as modifiers
-	// Only ImGuiKey_Mod* are used here in order to handle both Left and Right modifiers the same way
+	// Only ImGuiMod_* are used here in order to handle both Left and Right modifiers the same way
 	// If handling them separately is required, ImGuiKey_Left* and ImGuiKey_Right* should be specified instead
 	constexpr static const std::array<ImGuiKey, 4> handledModifiers{{
-		ImGuiKey_ModCtrl,
-		ImGuiKey_ModShift,
-		ImGuiKey_ModAlt,
-		ImGuiKey_ModSuper,
+		ImGuiMod_Ctrl,
+		ImGuiMod_Shift,
+		ImGuiMod_Alt,
+		ImGuiMod_Super,
 	}};
 
 public:

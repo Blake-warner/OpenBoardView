@@ -1,12 +1,4 @@
-cmake_minimum_required(VERSION 3.0)
-# We now use project() VERSION parameter
-if(POLICY CMP0048)
-	cmake_policy(SET CMP0048 NEW)
-endif()
-# Targets with semicolon are imported targets
-if(POLICY CMP0028)
-	cmake_policy(SET CMP0028 NEW)
-endif()
+cmake_minimum_required(VERSION 3.11)
 
 # Set OSX target version, before calling project() (inside version.cmake). FORCE is needed when project() is called within an included file
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.9" CACHE STRING "Minimum OS X deployment version" FORCE)
@@ -22,7 +14,7 @@ endif()
 # VERSION must be up to 4 groups of digits separated by a period.
 # major.90 are alpha releases
 # major.95 are beta releases
-project(OpenBoardView VERSION 9.95.0)
+project(OpenBoardView VERSION 10.0.0)
 
 # Include our project variables
 include("version.cmake")
@@ -97,6 +89,17 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall")
 if(NOT MSVC)
 	set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wextra")
 	set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wextra -Werror=format-security")
+endif()
+# Workaround type bug of kSecKeyUsageCritical in SecCertificate.h for Xcode 8.2.1 SDK 10.12
+if(APPLE)
+	execute_process(
+		COMMAND xcrun --show-sdk-version
+		OUTPUT_VARIABLE OSX_SDK_VERSION
+		OUTPUT_STRIP_TRAILING_WHITESPACE
+	)
+	if(OSX_SDK_VERSION VERSION_EQUAL 10.12)
+		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-c++11-narrowing")
+	endif()
 endif()
 set(CMAKE_CXX_STANDARD 11)
 

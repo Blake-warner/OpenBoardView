@@ -16,47 +16,56 @@
 
 // Looking at the paper the algo is straight forward, not sure about endianness.
 // This will put out some .bin file you would decompress using zlib.
-// constexpr uint32_t FZFile::key[44];
-uint32_t FZFile::key[44];
-
-#if __cplusplus < 201703L
-constexpr const std::array<uint32_t, 44> FZFile::key_parity;
-#endif
 
 static inline uint32_t rotl32(uint32_t a, int32_t b) {
 	return (a << b) | (a >> (32 - b));
 }
 
-std::string FZFile::fz_key_to_string(const uint32_t fzkey[44]) {
-		std::stringstream sstr;
-		for (size_t i = 0; i < 44; i += 4) {
-			for (size_t j = 0; j < 4; j++) {
-				sstr << " 0x" << std::setfill ('0') << std::setw(8) << std::hex << fzkey[i + j];
-			}
-			sstr << std::endl;
+template<size_t N>
+std::string FZFile::fz_key_to_string(const std::array<uint32_t, N> &fzkey) {
+	std::stringstream sstr;
+	for (size_t i = 0; i < N; i += 4) {
+		for (size_t j = 0; j < 4; j++) {
+			sstr << " 0x" << std::setfill ('0') << std::setw(8) << std::hex << fzkey[i + j];
 		}
-		return sstr.str();
+		sstr << std::endl;
+	}
+	return sstr.str();
 }
 
-bool FZFile::check_fz_key(const uint32_t fzkey[44]) {
-		bool valid_key = true;
-		for (size_t i = 0; i < 44; i++) { // Compute parity for each 32-bit word of FZ key
-			uint32_t tmp = fzkey[i];
-			tmp ^= tmp >> 16;
-			tmp ^= tmp >> 8;
-			tmp ^= tmp >> 4;
-			tmp ^= tmp >> 2;
-			tmp ^= tmp >> 1;
-			tmp = (~tmp) & 1;
-			valid_key = valid_key && (tmp == key_parity[i]);
-		}
-		return valid_key;
+template<size_t N>
+bool FZFile::check_fz_key(const std::array<uint32_t, N> &fzkey) const {
+	auto key_parity = getKeyParity();
+	bool valid_key = true;
+	for (size_t i = 0; i < N; i++) { // Compute parity for each 32-bit word of FZ key
+		uint32_t tmp = fzkey[i];
+		tmp ^= tmp >> 16;
+		tmp ^= tmp >> 8;
+		tmp ^= tmp >> 4;
+		tmp ^= tmp >> 2;
+		tmp ^= tmp >> 1;
+		tmp = (~tmp) & 1;
+		valid_key = valid_key && (tmp == key_parity[i]);
+	}
+	return valid_key;
+}
+
+const std::array<uint32_t, 44> FZFile::getKeyParity() const {
+	return {{0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1}};
+}
+
+const std::array<uint32_t, 44> FZFile::getBuiltinKey() const {
+	return {};
+}
+
+const std::string FZFile::getKeyErrorMsg() const {
+	return "Invalid FZ key\nFZ Key:\n";
 }
 
 /*
  * Decrypt an RC6 encrypted buffer using key
  */
-void FZFile::decode(char *source, size_t size) {
+void FZFile::decode(char *source, size_t size) const {
 	// Along the lines of http://people.csail.mit.edu/rivest/pubs/RRSY98.pdf
 	// (page 3, 2.2)
 	int32_t logw = 5;
@@ -206,22 +215,22 @@ void FZFile::update_counts() {
 	num_nails  = nails.size();
 }
 
-FZFile::FZFile(std::vector<char> &buf, uint32_t fzkey[44]) {
+void FZFile::parse(std::vector<char> &buf, const std::array<uint32_t, 44> &fzkey) {
 	auto buffer_size = buf.size();
 	char *saved_locale;
 	float multiplier = 1.0f;
 	saved_locale     = setlocale(LC_NUMERIC, "C"); // Use '.' as delimiter for strtod
 
-	if (!check_fz_key(fzkey)) {
+	if (check_fz_key(fzkey)) {
+		key = fzkey;
+	} else if (check_fz_key(getBuiltinKey())) { // Try to fallback to built-in key
+		key = getBuiltinKey();
+	} else {
 		valid = false;
-		error_msg = "Invalid FZ key\n";
-		error_msg += "FZ Key:\n";
+		error_msg = getKeyErrorMsg();
 		error_msg += fz_key_to_string(fzkey);
 		return;
 	}
-
-	memcpy(key, fzkey, sizeof(key));
-
 
 	ENSURE_OR_FAIL(buffer_size > 4, error_msg, return);
 	size_t file_buf_size = 3 * (1 + buffer_size);
@@ -350,20 +359,37 @@ FZFile::FZFile(std::vector<char> &buf, uint32_t fzkey[44]) {
 				/*char *srotate =*/READ_STR();
 				part.part_type = BRDPartType::SMD;
 				if (!strcmp(smirror, "YES"))
-					part.mounting_side = BRDPartMountingSide::Top; // SMD part on top
-				else
 					part.mounting_side = BRDPartMountingSide::Bottom; // SMD part on bottom
+				else
+					part.mounting_side = BRDPartMountingSide::Top; // SMD part on top
 				part.end_of_pins       = 0;
 				parts.push_back(part);
 				parts_id[part.name] = parts.size();
 			} break;
 			case 2: { // Pins
+				/* There are more then single FZ file variant even if all those files ahre same header looking like
+				A!NET_NAME!REFDES!PIN_NUMBER!PIN_NAME!PIN_X!PIN_Y!TEST_POINT!RADIUS!
+
+				There are at least 2 variants, placing BGA pin label in different places:
+				S!SATA_GP1!SU1!AJ43!GPP_E1/SATAXPCIE1/SATAGP1!3315.86!1830.70!!6!
+				S!SNN_FBA_WCKB45*!G1!0!AJ31!3140.51!1436.167!!7.48106!
+
+				For first variant the PIN_NAME column is ignored until thre would be a filed for handling/displaying such info
+				But for second varinat the PIN_NUMBER column is always the "0" literal, so PIN_NAME is used as name.
+				*/
 				BRDPin pin;
 				pin.net    = READ_STR();
 				char *part = READ_STR();
 				pin.part   = parts_id.at(part);
 				pin.snum   = READ_STR();
-				/*char *name =*/READ_STR();
+				char *name = READ_STR();
+
+				// use name field as pin name if snum is empty string or "0" (decimal zero as string)
+				bool name_is_pin_position_id = strlen(pin.snum) <= 1 && (pin.snum[0] == '\0' or pin.snum[0] == '0');
+				if (name_is_pin_position_id)
+				{
+					pin.name = name;
+				}
 				double posx   = READ_DOUBLE();
 				pin.pos.x     = posx * multiplier;
 				double posy   = READ_DOUBLE();

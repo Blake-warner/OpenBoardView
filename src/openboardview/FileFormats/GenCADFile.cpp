@@ -8,12 +8,14 @@
 #include <cstring>
 #include <limits>
 
+#include <SDL.h>
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
 bool GenCADFile::verifyFormat(const std::vector<char> &buf) {
-	return find_str_in_buf("GENCAD", buf) && (find_str_in_buf("$BOARD", buf) || find_str_in_buf("$PADS", buf));
+	return find_str_in_buf("GENCAD", buf) && (find_str_in_buf("$HEADER", buf));
 }
 
 GenCADFile::GenCADFile(const std::vector<char> &buf) {
@@ -51,10 +53,14 @@ bool GenCADFile::parse_file(const std::vector<char> &buf) {
 			mpc_ast_t *optional_board_ast = mpc_ast_get_child(ast, "board|>");
 
 			pads_ast = mpc_ast_get_child(ast, "pads|>");
-			if (!pads_ast) throw std::string("Failed to parse GenCAD file: the $PADS section was not parsed properly");
+			if (!pads_ast) {
+				SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Failed to parse GenCAD file: the $PADS section was not parsed properly");
+			}
 
 			padstacks_ast = mpc_ast_get_child(ast, "padstacks|>");
-			if (!padstacks_ast) throw std::string("Failed to parse GenCAD file: the $PADSTACKS section was not parsed properly");
+			if (!padstacks_ast) {
+				SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Failed to parse GenCAD file: the $PADSTACKS section was not parsed properly");
+			}
 
 			shapes_ast = mpc_ast_get_child(ast, "shapes|>");
 			if (!shapes_ast) throw std::string("Failed to parse GenCAD file: the $SHAPES section was not parsed properly");
@@ -63,7 +69,9 @@ bool GenCADFile::parse_file(const std::vector<char> &buf) {
 			if (!components_ast) throw std::string("Failed to parse GenCAD file: the $COMPONENTS section was not parsed properly");
 
 			devices_ast = mpc_ast_get_child(ast, "devices|>");
-			if (!devices_ast) throw std::string("Failed to parse GenCAD file: the $DEVICES section was not parsed properly");
+			if (!devices_ast) {
+				SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Failed to parse GenCAD file: the $DEVICES section was not parsed properly");
+			}
 
 			signals_ast = mpc_ast_get_child(ast, "signals|>");
 			if (!signals_ast) throw std::string("Failed to parse GenCAD file: the $SIGNALS section was not parsed properly");
@@ -156,6 +164,7 @@ bool GenCADFile::parse_route_vias(mpc_ast_t *route_ast) {
 
 bool GenCADFile::parse_components() {
 	fill_signals_cache();
+	fill_padstacks_cache();
 	for (int i = 0; i >= 0;) {
 		i = mpc_ast_get_index_lb(components_ast, "component|>", i);
 		if (i >= 0) {
@@ -205,6 +214,13 @@ bool GenCADFile::parse_components() {
 			if (shape_ref_ast) {
 				char *shape_name_str = get_nonquoted_or_quoted_string_child(shape_ref_ast, "shape_name");
 				if (shape_name_str && *shape_name_str) {
+					PositionedNamedShape duplicate_check_id{brd_part.mounting_side, brd_part.p1.x, brd_part.p1.y, shape_name_str};
+					if (!m_parsed_shapes.insert(duplicate_check_id).second)
+					{
+						i++;
+						continue; //component with duplicate shape&position, ignore it.
+					}
+
 					if (!brd_part.mfgcode.empty()) {
 						brd_part.mfgcode += " SHAPE ";
 					}
@@ -256,15 +272,10 @@ bool GenCADFile::parse_shape_pins_to_component(
 				if (pos_ast && pin_name) {
 					BRDPin pin;
 					pin.radius = 0.5;
-					mpc_ast_t *padstack_name_ast = mpc_ast_get_child(pin_ast, "pad_name|nonquoted_string|regex");
-					mpc_ast_t *padstack_ast = 0;
-					if (padstack_name_ast) {
-						padstack_ast = get_padstack_by_name(padstack_name_ast->contents);
-						// enable the code below once the pin.radius will be processed
-						//if (padstack_ast)
-						//	pin.radius = get_padstack_radius(padstack_ast);
+					auto pad_stack_info = m_pad_stack_info_cache.end();
+					if (mpc_ast_t *padstack_name_ast = mpc_ast_get_child(pin_ast, "pad_name|nonquoted_string|regex")) {
+						pad_stack_info = m_pad_stack_info_cache.find(padstack_name_ast->contents);
 					}
-
 					// part is not yet added to the list at this point
 					pin.part  = static_cast<unsigned int>(parts.size() + 1);
 					pin.pos.x = part->p1.x;
@@ -278,14 +289,14 @@ bool GenCADFile::parse_shape_pins_to_component(
 
 					pin.net = get_signal_name_for_component_pin(part->name, pin_ast);
 					if (!pin.net) {
-						char *tmp = static_cast<char *>(malloc(32));
+						char *tmp = new char[32];
 						sprintf(tmp, "NC@%d", nc_counter);
 						pin.net = tmp;
 						nc_counter++;
 					}
 
-					if (padstack_ast) {
-						pin.side = get_padstack_side(padstack_ast);
+					if (pad_stack_info != m_pad_stack_info_cache.end()) {
+						pin.side = pad_stack_info->second.side;
 					} else {
 						switch (part->mounting_side) {
 							case BRDPartMountingSide::Top:    pin.side = BRDPinSide::Top;    break;
@@ -525,8 +536,8 @@ bool GenCADFile::is_shape_smd(mpc_ast_t *shape_ast) {
 			char *pad_name = get_nonquoted_or_quoted_string_child(pin_ast, "pad_name");
 			if (!pad_name) continue;
 
-			mpc_ast_t *padstack_ast = get_padstack_by_name(pad_name);
-			if (padstack_ast && is_padstack_drilled(padstack_ast)) {
+			auto pad_stack_info = m_pad_stack_info_cache.find(pad_name);
+			if (pad_stack_info != m_pad_stack_info_cache.end() && pad_stack_info->second.is_drilled) {
 				return false;
 			}
 			i++;
@@ -536,17 +547,22 @@ bool GenCADFile::is_shape_smd(mpc_ast_t *shape_ast) {
 }
 
 char *GenCADFile::get_nonquoted_or_quoted_string_child(mpc_ast_t *parent, const char *name) {
-	char *key = static_cast<char *>(malloc(strlen(name) + 25));
-	sprintf(key, "%s|nonquoted_string|regex", name);
-	mpc_ast_t *ret_ast = mpc_ast_get_child(parent, key);
+	const char quoted_regex[] = "|nonquoted_string|regex";
+	const char add_string[]   = "|string|>";
+
+	static std::string key(256, '\0'); // Reserve so we don't need to call malloc on the backend
+	key.assign(name);
+	key.append(quoted_regex);
+
+	mpc_ast_t *ret_ast = mpc_ast_get_child(parent, key.c_str());
 	if (ret_ast) {
-		free(key);
 		return ret_ast->contents;
 	}
 
-	sprintf(key, "%s|string|>", name);
-	ret_ast = mpc_ast_get_child(parent, key);
-	free(key);
+	key.assign(name);
+	key.append(add_string);
+
+	ret_ast = mpc_ast_get_child(parent, key.c_str());
 	if (ret_ast) {
 		auto value_ast = mpc_ast_get_child(ret_ast, "regex");
 		if (value_ast) return value_ast->contents;
@@ -559,34 +575,41 @@ bool GenCADFile::has_text_content(mpc_ast_t *content_holder, const char *text) {
 }
 
 char *GenCADFile::get_stringtoend_child(mpc_ast_t *parent, const char *name) {
-	char *key = static_cast<char *>(malloc(strlen(name) + 50));
-	sprintf(key, "%s|wrapper_to_end|string_to_end|regex", name);
-	mpc_ast_t *ret_ast = mpc_ast_get_child(parent, key);
+	const char wrapper_string_regex_token[] = "|wrapper_to_end|string_to_end|regex";
+	const char wrapper_string_token[] = "|wrapper_to_end|string|>";
+	const char string_token[] = "|string|>";
+
+	static std::string key(256, '\0'); // Reserve so we don't need to call malloc on the backend
+	key.assign(name);
+	key.append(wrapper_string_regex_token);
+
+	mpc_ast_t *ret_ast = mpc_ast_get_child(parent, key.c_str());
 	if (ret_ast) {
-		free(key);
 		return ret_ast->contents;
 	}
 
-	sprintf(key, "%s|wrapper_to_end|string|>", name);
-	ret_ast = mpc_ast_get_child(parent, key);
+	key.assign(name);
+	key.append(wrapper_string_token);
+
+	ret_ast = mpc_ast_get_child(parent, key.c_str());
 	if (ret_ast) {
 		auto value_ast = mpc_ast_get_child(ret_ast, "regex");
 		if (value_ast) {
-			free(key);
 			return value_ast->contents;
 		}
 	}
 
-	sprintf(key, "%s|string|>", name);
-	ret_ast = mpc_ast_get_child(parent, key);
+	key.assign(name);
+	key.append(string_token);
+
+	ret_ast = mpc_ast_get_child(parent, key.c_str());
 	if (ret_ast) {
 		auto value_ast = mpc_ast_get_child(ret_ast, "regex");
 		if (value_ast) {
-			free(key);
 			return value_ast->contents;
 		}
 	}
-	free(key);
+
 	return nullptr;
 }
 
@@ -597,24 +620,34 @@ bool GenCADFile::is_padstack_drilled(mpc_ast_t *padstack_ast) {
 	return false;
 }
 
-mpc_ast_t *GenCADFile::get_padstack_by_name(const char *padstack_name_wanted) {
-	for (int i = 0; i >= 0;) {
-		i = mpc_ast_get_index_lb(padstacks_ast, "padstack|>", i);
-		if (i >= 0) {
-			mpc_ast_t *padstack_ast = mpc_ast_get_child_lb(padstacks_ast, "padstack|>", i);
-			if (!padstack_ast) continue;
-
-			char *padstack_name = get_nonquoted_or_quoted_string_child(padstack_ast, "pad_name");
-			if (padstack_name && (strcmp(padstack_name, padstack_name_wanted) == 0)) {
-				return padstack_ast;
+void GenCADFile::fill_padstacks_cache() {
+	// $PADSTACKS section may be missing
+	if (padstacks_ast == nullptr) {
+		return;
+	}
+	for (mpc_ast_t **child = padstacks_ast->children;
+		child != padstacks_ast->children + padstacks_ast->children_num;
+		++child) {
+		// iterate mpc_ast children with given name
+		if (strcmp("padstack|>", (**child).tag) == 0) {
+			mpc_ast_t *padstack_ast = *child;
+			if (char *padstack_name = get_nonquoted_or_quoted_string_child(padstack_ast, "pad_name")) {
+				auto& pad_stack_info = m_pad_stack_info_cache[padstack_name];
+				pad_stack_info.is_drilled = is_padstack_drilled(padstack_ast);
+				pad_stack_info.side = get_padstack_side(padstack_ast);
+				// enable the code below once pin.radius will be processed and filling it necome useful
+				// pad_stack_info.radius = get_padstack_radius(padstack_ast);
 			}
-			i++;
 		}
 	}
-	return nullptr;
 }
 
 mpc_ast_t *GenCADFile::get_pad_by_name(const char *pad_name_wanted) {
+	// $PADS section may be missing
+	if (pads_ast == nullptr) {
+		return nullptr;
+	}
+
 	for (int i = 0; i >= 0;) {
 		i = mpc_ast_get_index_lb(pads_ast, "pad|>", i);
 		if (i >= 0) {
@@ -643,8 +676,10 @@ double GenCADFile::get_padstack_radius(mpc_ast_t *padstack_ast) {
 			char *pad_name = get_nonquoted_or_quoted_string_child(pad_ref_ast, "pad_name");
 			if (pad_name) {
 				mpc_ast_t *pad_ast = get_pad_by_name(pad_name);
-				double pad_radius  = get_pad_radius(pad_ast);
-				if (pad_radius > radius) radius = pad_radius;
+				if (pad_ast != nullptr) {
+					double pad_radius  = get_pad_radius(pad_ast);
+					if (pad_radius > radius) radius = pad_radius;
+				}
 			}
 			i++;
 		}
